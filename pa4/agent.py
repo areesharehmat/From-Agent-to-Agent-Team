@@ -48,7 +48,20 @@ def parse_tool_calls(message: dict) -> list[dict]:
     - A missing or empty id becomes f"call_{index}" (index in the list), so every tool result can refer back.
     A response with no "tool_calls" key, or None, gives [].
     """
-    raise NotImplementedError("TODO A1: parse_tool_calls")
+    calls = []
+    for i, call in enumerate(message.get("tool_calls") or []):
+        raw = call.get("arguments") or ""
+        args, error = None, None
+        try:
+            value = json.loads(raw) if raw.strip() else {}
+            if isinstance(value, dict):
+                args = value
+            else:
+                error = "arguments must be a JSON object"
+        except (ValueError, TypeError, AttributeError):
+            error = "arguments were not valid JSON"
+        calls.append({"id": call.get("id") or f"call_{i}", "name": call.get("name", ""), "args": args, "error": error})
+    return calls
 
 
 def run_agent(task_dir, llm_fn: LLMFn, tools=None, max_steps: int = 30, max_tokens: int = 300_000,
@@ -96,4 +109,75 @@ def run_agent(task_dir, llm_fn: LLMFn, tools=None, max_steps: int = 30, max_toke
     JSON-serialisable: plain strings, numbers, booleans, lists and dicts only.
     Emit tracer events as described in trace.py (they help you debug and are not graded).
     """
-    raise NotImplementedError("TODO A1/A4: run_agent")
+    import re
+    from pathlib import Path
+    tools = tools if tools is not None else LocalToolBox(task_dir)
+    issue = (Path(task_dir) / "ISSUE.md").read_text(encoding="utf-8")
+    user = "Fix this issue.\n\n" + issue + ("\n\n" + user_extra if user_extra else "")
+    messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user}]
+    steps = calls_n = malformed = errors = nudges = pt = ct = 0
+    green = False
+    stop = "max_steps"
+    for _ in range(max_steps):
+        if pt + ct >= max_tokens:
+            stop = "token_budget"
+            break
+        if compact_at is not None and count_tokens(messages) > compact_at:
+            messages = compact_history(messages, compact_at)
+        try:
+            response = llm_fn(messages, tools.specs)
+        except Exception:
+            stop = "llm_error"
+            break
+        steps += 1
+        usage = response.get("usage") or {}
+        p, c = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
+        pt += p
+        ct += c
+        reason = response.get("finish_reason")
+        tracer({"type": "llm_call", "step": steps, "prompt_tokens": p, "completion_tokens": c, "finish_reason": reason})
+        calls = parse_tool_calls(response)
+        assistant = {"role": "assistant", "content": response.get("content") or ""}
+        if calls:
+            assistant["tool_calls"] = [
+                {"id": call["id"], "type": "function", "function": {"name": call["name"],
+                 "arguments": raw.get("arguments") or ""}}
+                for call, raw in zip(calls, response["tool_calls"])]
+        messages.append(assistant)
+        if calls:
+            for call in calls:
+                calls_n += 1
+                name, args = call["name"], call["args"]
+                if args is None:
+                    malformed += 1
+                    output = "ERROR: " + call["error"]
+                elif name not in tools.names:
+                    output = f"ERROR: unknown tool '{name}'. Available tools: {', '.join(sorted(tools.names))}"
+                else:
+                    try:
+                        output = tools.call(name, args)
+                    except Exception as exc:
+                        output = f"ERROR: {type(exc).__name__}: {exc}"
+                if name == "run_tests":
+                    match = re.search(r"passed:\s*(\d+),\s*failed:\s*(\d+),\s*errors:\s*(\d+)", output)
+                    green = bool(match and int(match[1]) > 0 and int(match[2]) == int(match[3]) == 0)
+                if name in ("edit_file", "edit_lines", "write_file") and output.startswith("OK"):
+                    green = False
+                ok = not output.startswith("ERROR")
+                errors += not ok
+                tracer({"type": "tool_call", "step": steps, "name": name, "ok": ok})
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": truncate_output(output, max_tool_chars)})
+            continue
+        if not verify or green:
+            stop = "final_answer"
+            break
+        if nudges >= max_nudges:
+            stop = "stopped_after_nudges"
+            break
+        nudges += 1
+        tracer({"type": "nudge", "step": steps, "reason": reason or "unverified"})
+        messages.append({"role": "user", "content": NUDGE_CUT_OFF if reason == "length" else NUDGE_UNVERIFIED})
+    tracer({"type": "stop", "step": steps, "stop": stop})
+    return {"task": Path(task_dir).name, "solved": is_solved(task_dir), "stop": stop, "steps": steps,
+            "tool_calls": calls_n, "malformed_calls": malformed, "tool_errors": errors, "nudges": nudges,
+            "prompt_tokens": pt, "completion_tokens": ct, "messages": messages}

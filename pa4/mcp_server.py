@@ -28,7 +28,24 @@ def build_mcp_server(task_dir) -> FastMCP:
     same description as its entry in tools.TOOL_SPECS, and calls the tools.py function. A ToolError must
     reach the client as an MCP tool error (CallToolResult.isError is True), not as a normal result.
     """
-    raise NotImplementedError("TODO A2: build_mcp_server")
+    server = FastMCP("pa4-tools")
+    def list_files() -> str:
+        return T.list_files(task_dir)
+    def view_file(path: str, start: int = 1, window: int = T.VIEW_DEFAULT) -> str:
+        return T.view_file(task_dir, path, start, window)
+    def search_code(pattern: str, max_hits: int = 30) -> str:
+        return T.search_code(task_dir, pattern, max_hits)
+    def edit_file(path: str, old_str: str, new_str: str) -> str:
+        return T.edit_file(task_dir, path, old_str, new_str)
+    def edit_lines(path: str, start: int, end: int, new_text: str) -> str:
+        return T.edit_lines(task_dir, path, start, end, new_text)
+    def run_tests() -> str:
+        return T.run_tests(task_dir)
+    functions = {f.__name__: f for f in (list_files, view_file, search_code, edit_file, edit_lines, run_tests)}
+    for spec in T.TOOL_SPECS:
+        fn = spec["function"]
+        server.tool(name=fn["name"], description=fn["description"])(functions[fn["name"]])
+    return server
 
 
 def mcp_tools_to_openai(mcp_tools: list[types.Tool]) -> list[dict]:
@@ -37,7 +54,9 @@ def mcp_tools_to_openai(mcp_tools: list[types.Tool]) -> list[dict]:
     One spec per tool, in order: {"type": "function", "function": {"name": tool.name, "description":
     tool.description or "", "parameters": tool.inputSchema}}. Copy the schema; do not mutate the input.
     """
-    raise NotImplementedError("TODO A2: mcp_tools_to_openai")
+    from copy import deepcopy
+    return [{"type": "function", "function": {"name": t.name, "description": t.description or "",
+             "parameters": deepcopy(t.inputSchema)}} for t in mcp_tools]
 
 
 def call_result_to_text(result: types.CallToolResult) -> str:
@@ -47,7 +66,8 @@ def call_result_to_text(result: types.CallToolResult) -> str:
     f"[{item.type} content omitted]". If result.isError is true, prefix the whole thing with "ERROR: " so the
     agent loop treats it like any other tool error.
     """
-    raise NotImplementedError("TODO A2: call_result_to_text")
+    parts = [item.text if isinstance(item, types.TextContent) else f"[{item.type} content omitted]" for item in result.content]
+    return ("ERROR: " if result.isError else "") + "\n".join(parts)
 
 
 if __name__ == "__main__":  # PROVIDED: serve one task over stdio, for any MCP client

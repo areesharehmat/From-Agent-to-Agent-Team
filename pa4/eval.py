@@ -30,13 +30,17 @@ from .tasks import fresh_copy
 def pass_at_k(n: int, c: int, k: int) -> float:
     """Unbiased pass@k for one task with c successes in n tries: 1 - C(n-c, k) / C(n, k).
     1.0 when n - c < k. Raise ValueError unless 0 <= c <= n and 1 <= k <= n."""
-    raise NotImplementedError("TODO B2: pass_at_k")
+    if not (0 <= c <= n and 1 <= k <= n):
+        raise ValueError("require 0 <= c <= n and 1 <= k <= n")
+    return 1.0 if n-c < k else 1 - comb(n-c, k) / comb(n, k)
 
 
 def pass_hat_k(n: int, c: int, k: int) -> float:
     """pass^k for one task: the probability that k tries drawn without replacement from the n all succeed,
     C(c, k) / C(n, k). Same ValueError rules as pass_at_k."""
-    raise NotImplementedError("TODO B2: pass_hat_k")
+    if not (0 <= c <= n and 1 <= k <= n):
+        raise ValueError("require 0 <= c <= n and 1 <= k <= n")
+    return comb(c, k) / comb(n, k) if c >= k else 0.0
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -90,7 +94,25 @@ def matched_budget_solo(task_root, task: str, llm_fn, token_budget: int, work_di
     budget is left. Return {"task", "solved" (any attempt solved), "attempts", "prompt_tokens",
     "completion_tokens" (totals over attempts), "records" (the run_agent records without their "messages")}.
     """
-    raise NotImplementedError("TODO B2: matched_budget_solo")
+    pt = ct = 0
+    records = []
+    solved = False
+    for i in range(max_attempts):
+        remaining = token_budget - pt - ct
+        if remaining <= 0:
+            break
+        dest = fresh_copy(task_root, task, Path(work_dir) / f"attempt_{i}")
+        kwargs = dict(agent_kwargs)
+        kwargs["max_tokens"] = remaining
+        record = run_agent(dest, llm_fn, **kwargs)
+        pt += record["prompt_tokens"]
+        ct += record["completion_tokens"]
+        solved = bool(record["solved"])
+        records.append({k: v for k,v in record.items() if k != "messages"})
+        if solved:
+            break
+    return {"task": task, "solved": solved, "attempts": len(records), "prompt_tokens": pt,
+            "completion_tokens": ct, "records": records}
 
 
 # ---------------------------------------------------------------------------------------------------------

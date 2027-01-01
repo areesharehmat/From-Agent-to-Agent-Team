@@ -32,7 +32,10 @@ def truncate_output(text: str, max_chars: int = 4000) -> str:
     max_chars // 2 characters, joined by the marker f"\\n[... {k} characters omitted ...]\\n", where k is the
     number of characters dropped. (Head and tail both matter: errors are often at the end.)
     """
-    raise NotImplementedError("TODO A3: truncate_output")
+    if len(text) <= max_chars:
+        return text
+    half = max_chars // 2
+    return text[:half] + f"\n[... {len(text)-2*half} characters omitted ...]\n" + (text[-half:] if half else "")
 
 
 def compact_history(messages: list[dict], max_tokens: int, count_fn=count_tokens) -> list[dict]:
@@ -50,4 +53,39 @@ def compact_history(messages: list[dict], max_tokens: int, count_fn=count_tokens
         called in them with counts (f"tools used: view_file x3, run_tests x1"). If a run_tests result was
         dropped, it also includes the first line of the latest one (f"last test result: {line}").
     """
-    raise NotImplementedError("TODO A3: compact_history")
+    from collections import Counter
+    if count_fn(messages) <= max_tokens:
+        return list(messages)
+    head_end = 0
+    while head_end < len(messages) and messages[head_end].get("role") == "system":
+        head_end += 1
+    if head_end < len(messages) and messages[head_end].get("role") == "user":
+        head_end += 1
+    head = messages[:head_end]
+    def note_for(dropped):
+        counts = Counter()
+        last_test = None
+        test_ids = set()
+        for m in dropped:
+            for call in m.get("tool_calls") or []:
+                fn = call.get("function", {})
+                name = fn.get("name", "")
+                counts[name] += 1
+                if name == "run_tests":
+                    test_ids.add(call.get("id"))
+            if m.get("role") == "tool" and m.get("tool_call_id") in test_ids:
+                last_test = (m.get("content") or "").split("\n", 1)[0]
+        note = f"{COMPACT_PREFIX} {len(dropped)} messages removed"
+        if counts:
+            note += "; tools used: " + ", ".join(f"{name} x{n}" for name,n in counts.items())
+        if last_test is not None:
+            note += f"; last test result: {last_test}"
+        return {"role": "user", "content": note + "]"}
+    candidate = head + [note_for([])]
+    for i in range(head_end, len(messages)):
+        if messages[i].get("role") == "tool":
+            continue
+        candidate = head + [note_for(messages[head_end:i])] + messages[i:]
+        if count_fn(candidate) <= max_tokens:
+            return candidate
+    return candidate
